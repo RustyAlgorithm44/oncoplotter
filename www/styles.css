@@ -1,0 +1,16 @@
+body {
+  background-color: #f9fafc;
+  font-family: "Segoe UI", Arial, sans-serif;
+}
+.btn-primary {
+  background-color: #007bff;
+  color: white;
+  border: none;
+  border-radius: 6px;
+}
+.btn-primary:hover {
+  background-color: #0056b3;
+}
+h2, h3 {
+  color: #333;
+}
