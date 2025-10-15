@@ -14,3 +14,14 @@ body {
 h2, h3 {
   color: #333;
 }
+
+/* Additional spacing improvements */
+.sidebar-panel {
+  padding: 15px;
+}
+
+/* Text area styling */
+textarea.form-control {
+  font-family: "Courier New", monospace;
+  font-size: 12px;
+}
