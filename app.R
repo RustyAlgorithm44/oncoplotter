@@ -17,20 +17,28 @@ ui <- fluidPage(
   
   sidebarLayout(
     sidebarPanel(
-      fileInput("datafile", "Upload CSV File", accept = ".csv"),
-      actionButton("load_example", "Load Example File", icon = icon("file-upload")),
-      tags$div(style = "margin-top: 8px;"),
-      tags$small("Upload a CSV with columns: MRN, Gene, Mutation status"),
-      tags$hr(),
+      radioButtons("input_type", "Input Method:", 
+                   choices = c("File Upload" = "file", "Paste Text" = "paste"), 
+                   selected = "file", inline = TRUE),
       
-      textAreaInput("paste_data", "Or paste your data (CSV format):", 
-                    rows = 5, 
-                    placeholder = "Paste CSV data here...\nMRN,Gene,Mutation status\n001,TP53,Missense\n002,KRAS,Gain\n001,EGFR,Missense"),
+      conditionalPanel(
+        condition = "input.input_type == 'file'",
+        fileInput("datafile", "Upload CSV File", accept = ".csv"),
+        tags$small("Ensure columns are: MRN, Gene, Mutation status."),
+        hr(),
+        p("Or, load a sample dataset:", style = "margin-top: 10px;"),
+        actionButton("load_example", "Load Example File", icon = icon("file-upload"))
+      ),
+      
+      conditionalPanel(
+        condition = "input.input_type == 'paste'",
+        textAreaInput("paste_data", "Paste your data (CSV format):", 
+                      rows = 8, 
+                      placeholder = "Paste CSV data here...\nMRN,Gene,Mutation status\n001,TP53,Missense\n002,KRAS,Gain\n001,EGFR,Missense")
+      ),
+      
       hr(),
       
-      numericInput("width", "Plot Width (inches)", 13, min = 3, step = 0.5),
-      numericInput("height", "Plot Height (inches)", 5, min = 2, step = 0.5),
-
       # VUS handling option
       radioButtons("vus_option", "How should VUS be handled?",
                    choices = c("Plot as separate variant" = "plot",
@@ -38,18 +46,22 @@ ui <- fluidPage(
                    selected = "negative"),
       
       uiOutput("colorSelectors"),
-      actionButton("generate", "Generate Plots", class = "btn-primary"),
+
+      fluidRow(
+        column(6, numericInput("width", "Width (in)", 10, min = 3, step = 0.5)),
+        column(6, numericInput("height", "Height (in)", 5, min = 2, step = 0.5))
+      ),
+      sliderInput("legend_x", "Legend Horizontal Position", min = 5, max = 20, value = 8, step = 1),
+      # Removed "Generate Plots" button for automatic plotting
       hr(),
       downloadButton("download_pct", "Download % Plot"),
       downloadButton("download_num", "Download Count Plot")
-      # hr(),
-      # Removed: checkboxInput("darkmode", "🌙 Dark mode", FALSE)
     ),
     
     mainPanel(
       tabsetPanel(
-        tabPanel("Percent Altered Plot", plotOutput("oncoplot_pct", height = "auto")),
-        tabPanel("Count Plot", plotOutput("oncoplot_num", height = "auto")),
+        tabPanel("Percent Altered Plot", uiOutput("plot_ui_pct")),
+        tabPanel("Count Plot", uiOutput("plot_ui_num")),
         tabPanel("Help", 
                  h4("📘 Instructions:"),
                  tags$ul(
@@ -100,9 +112,10 @@ server <- function(input, output, session) {
   # Load example data
   observeEvent(input$load_example, {
     example_data <- data.frame(
-      MRN = c("001", "001", "002", "002", "003", "003", "004", "004"),
-      Gene = c("TP53", "EGFR", "KRAS", "TP53", "EGFR", "BRAF", "KRAS", "TP53"),
-      `Mutation status` = c("Missense", "Gain", "Missense", "Loss", "Gain", "Missense", "VUS", "Loss")
+      MRN = c("001", "001", "002", "002", "003", "003", "004", "004", "005", "005", "006", "007", "008", "008", "009", "010", "010", "011", "012"),
+      Gene = c("TP53", "EGFR", "KRAS", "TP53", "EGFR", "BRAF", "KRAS", "TP53", "PIK3CA", "APC", "BRAF", "TP53", "EGFR", "KRAS", "APC", "PIK3CA", "TP53", "KRAS", "BRAF"),
+      `Mutation status` = c("Missense", "Gain", "Missense", "Loss", "Gain", "Missense", "VUS", "Loss", "Missense", "Loss", "VUS", "Missense", "Gain", "Gain", "Missense", "Loss", "VUS", "Missense", "Gain"),
+      check.names = FALSE
     )
     df(example_data)
     showNotification("Example file loaded successfully!", type = "message")
@@ -117,17 +130,23 @@ server <- function(input, output, session) {
     if (input$vus_option == "negative") {
       v <- setdiff(v, "VUS")
     }
-    v
+    
+    # Always remove "Negative" from the list of variants needing a color
+    setdiff(v, "Negative")
   })
   
   # Dynamic color selectors (updates when VUS setting changes)
   output$colorSelectors <- renderUI({
     req(variants())
+    # A palette of visually distinct colors
+    palette <- c("#E41A1C", "#377EB8", "#4DAF4A", "#984EA3", "#FF7F00", "#FFFF33", "#A65628", "#F781BF", "#999999")
+    
     tagList(
-      lapply(variants(), function(v) {
+      lapply(seq_along(variants()), function(i) {
+        v <- variants()[i]
         colourInput(inputId = paste0("col_", v),
                     label = paste("Color for", v),
-                    value = sprintf("#%06X", sample(0:0xFFFFFF, 1)))
+                    value = palette[((i - 1) %% length(palette)) + 1])
       })
     )
   })
@@ -135,9 +154,23 @@ server <- function(input, output, session) {
   # Collect chosen colors
   userColors <- reactive({
     req(variants())
-    cols <- sapply(variants(), function(v) input[[paste0("col_", v)]])
-    names(cols) <- variants()
-    cols
+
+    # A palette of visually distinct colors
+    palette <- c("#E41A1C", "#377EB8", "#4DAF4A", "#984EA3", "#FF7F00", "#FFFF33", "#A65628", "#F781BF", "#999999")
+
+    cols <- list()
+    for (i in seq_along(variants())) {
+      v <- variants()[i]
+      input_val <- input[[paste0("col_", v)]]
+      if (is.null(input_val) || input_val == "") {
+        # If input not ready or empty, use a default from the palette
+        cols[[v]] <- palette[((i - 1) %% length(palette)) + 1]
+      } else {
+        cols[[v]] <- input_val
+      }
+    }
+    
+    unlist(cols)
   })
   
   # --- Generate matrix ---
@@ -170,7 +203,7 @@ server <- function(input, output, session) {
   }
   
   # --- Plot function ---
-  plot_oncoprint <- function(mat, values, alt_colors, label_fmt) {
+  plot_oncoprint <- function(mat, values, alt_colors, label_fmt, legend_x_offset) {
     nrow <- nrow(mat)
     ncol <- ncol(mat)
     
@@ -179,7 +212,7 @@ server <- function(input, output, session) {
     grid_col <- "grey90"
     text_col <- "black"
     
-    par(bg = bg_col, col.axis = text_col, col.lab = text_col, col.main = text_col)
+    par(bg = bg_col, col.axis = text_col, col.lab = text_col, col.main = text_col, font.axis = 2)
     par(mar = c(0.2, 3.5, 0.2, 7))
     
     plot(NA, NA, xlim = c(0.5, ncol + 15), ylim = c(0.5, nrow + 0.5),
@@ -199,51 +232,74 @@ server <- function(input, output, session) {
       text(ncol + 2, i, sprintf(label_fmt, values[i]), col = 'black', adj = 0, cex = 1.1, font = 2)
     }
     par(xpd = TRUE)
-    legend(ncol + 10, nrow + 0.5, legend = names(alt_colors), fill = alt_colors,
-           cex = 0.9, bty = 'n', y.intersp = 1.1, xjust = 0, text.col = text_col)
+    legend(ncol + legend_x_offset, nrow + 0.5, legend = names(alt_colors), fill = alt_colors,
+           cex = 1.1, bty = 'n', y.intersp = 1.1, xjust = 0, text.col = text_col)
     par(xpd = FALSE)
   }
   
   # Removed: Dark mode observer (observeEvent(input$darkmode, {...}))
   
-  # ---- PLOT RENDERING with Progress ----
-  observeEvent(input$generate, {
+  # ---- REACTIVE PLOT DATA & RENDERING ----
+  reac_data <- reactive({
+    # This is now fully reactive. It will run whenever data (df) or options change.
     req(df(), userColors())
-    
-    withProgress(message = "Generating plots...", value = 0.1, {
-      mat <- generate_matrix(df(), input$vus_option)
+
+    # Using withProgress here can sometimes hide errors.
+    # For now, we run it directly. We can add it back later.
+    mat <- generate_matrix(df(), input$vus_option)
+
+    # Calculate percentages and counts
+    # Ensure ncol(mat) is not zero to avoid division by zero
+    if (ncol(mat) == 0) {
+      pct <- numeric(nrow(mat))
+      counts <- numeric(nrow(mat))
+    } else {
       pct <- rowSums(!is.na(mat) & mat != "Negative") / ncol(mat) * 100
       counts <- rowSums(!is.na(mat) & mat != "Negative")
-      o <- order(pct, decreasing = FALSE)
-      mat <- mat[o, , drop = FALSE]
-      pct <- pct[o]
-      counts <- counts[o]
-      
-      incProgress(0.5, detail = "Drawing oncoprints...")
-      output$oncoplot_pct <- renderPlot({
-        plot_oncoprint(mat, pct, userColors(), "%.1f%%")
-      }, height = function() { input$height * 80 })
-      
-      output$oncoplot_num <- renderPlot({
-        plot_oncoprint(mat, counts, userColors(), "%d")
-      }, height = function() { input$height * 80 })
-      
-      incProgress(1, detail = "Done!")
-    })
+    }
+
+    # Order genes by frequency
+    o <- order(pct, decreasing = FALSE)
+
+    # Return a list of all data needed for plotting
+    list(
+      mat = mat[o, , drop = FALSE],
+      pct = pct[o],
+      counts = counts[o],
+      colors = userColors()
+    )
+  })
+
+  output$plot_ui_pct <- renderUI({
+    # Use a conversion factor (e.g., 80 pixels per inch) for display
+    plot_width <- paste0(input$width * 80, "px")
+    plot_height <- paste0(input$height * 80, "px")
+    plotOutput("oncoplot_pct", width = plot_width, height = plot_height)
+  })
+
+  output$plot_ui_num <- renderUI({
+    plot_width <- paste0(input$width * 80, "px")
+    plot_height <- paste0(input$height * 80, "px")
+    plotOutput("oncoplot_num", width = plot_width, height = plot_height)
+  })
+
+  output$oncoplot_pct <- renderPlot({
+    plot_data <- reac_data()
+    plot_oncoprint(plot_data$mat, plot_data$pct, plot_data$colors, "%.1f%%", input$legend_x)
+  })
+
+  output$oncoplot_num <- renderPlot({
+    plot_data <- reac_data()
+    plot_oncoprint(plot_data$mat, plot_data$counts, plot_data$colors, "%d", input$legend_x)
   })
   
   # ---- DOWNLOADS ----
   output$download_pct <- downloadHandler(
     filename = function() "oncoplot_percent.png",
     content = function(file) {
-      req(df(), userColors())
-      mat <- generate_matrix(df(), input$vus_option)
-      pct <- rowSums(!is.na(mat) & mat != "Negative") / ncol(mat) * 100
-      o <- order(pct, decreasing = FALSE)
-      mat <- mat[o, , drop = FALSE]
-      pct <- pct[o]
+      plot_data <- reac_data()
       png(file, width = input$width, height = input$height, units = "in", res = 300)
-      plot_oncoprint(mat, pct, userColors(), "%.1f%%")
+      plot_oncoprint(plot_data$mat, plot_data$pct, plot_data$colors, "%.1f%%", input$legend_x)
       dev.off()
     }
   )
@@ -251,14 +307,9 @@ server <- function(input, output, session) {
   output$download_num <- downloadHandler(
     filename = function() "oncoplot_counts.png",
     content = function(file) {
-      req(df(), userColors())
-      mat <- generate_matrix(df(), input$vus_option)
-      counts <- rowSums(!is.na(mat) & mat != "Negative")
-      o <- order(counts, decreasing = FALSE)
-      mat <- mat[o, , drop = FALSE]
-      counts <- counts[o]
+      plot_data <- reac_data()
       png(file, width = input$width, height = input$height, units = "in", res = 300)
-      plot_oncoprint(mat, counts, userColors(), "%d")
+      plot_oncoprint(plot_data$mat, plot_data$counts, plot_data$colors, "%d", input$legend_x)
       dev.off()
     }
   )
